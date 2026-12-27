@@ -13,6 +13,14 @@ jobs:
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.9' }
+      - name: Comprobar la firma
+        run: |
+          echo "$FIRMA" | base64 -di > firma.p12
+          if ! keytool -list -keystore firma.p12 -storetype pkcs12 -storepass zorrito >/dev/null; then
+            echo "::error::Falta el secreto FIRMA o se pego incompleto"; exit 1
+          fi
+        env:
+          FIRMA: ${{ secrets.FIRMA }}
       - name: Escribir la app
         run: |
           mkdir -p app/src/main/java/org/foxos/motor
@@ -30,7 +38,8 @@ jobs:
           android {
               namespace 'org.foxos.motor'
               compileSdk 34
-              defaultConfig { applicationId 'org.foxos.motor.v2'; minSdk 28; targetSdk 34; versionCode 2; versionName '0.2'; ndk { abiFilters 'arm64-v8a' } }
+              defaultConfig { applicationId 'org.foxos.motor.v3'; minSdk 28; targetSdk 34; versionCode Integer.parseInt(System.getenv("GITHUB_RUN_NUMBER") ?: "1"); versionName '0.3'; ndk { abiFilters 'arm64-v8a' } }
+              signingConfigs { debug { storeFile rootProject.file('firma.p12'); storeType 'pkcs12'; storePassword 'zorrito'; keyAlias 'zorrito'; keyPassword 'zorrito' } }
               packaging { jniLibs { useLegacyPackaging = true } }
               compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
               lint { checkReleaseBuilds = false }
@@ -43,7 +52,7 @@ jobs:
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
               <uses-permission android:name="android.permission.WAKE_LOCK"/>
-              <application android:label="Zorrito Motor 2" android:usesCleartextTraffic="true" android:extractNativeLibs="true">
+              <application android:label="Zorrito Motor 3" android:usesCleartextTraffic="true" android:extractNativeLibs="true">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN"/>
@@ -63,8 +72,16 @@ jobs:
               public interface Registro { void anotar(String s); }
               private final ServerSocket servidor; private final String llama; private final Registro reg;
               private final Map<String, List<String>> charlas = new HashMap<>();
-              static final String SISTEMA = "Your name is Zorrito, the assistant of foxOS. Always answer in Spanish, briefly.";
+              static final String SISTEMA = "Eres Zorrito, el asistente de foxOS. Responde en espa\u00f1ol, breve. foxOS es un sistema operativo peque\u00f1o. El creador de foxOS es Jos\u00e9 Andrades, de Colombia. Los contribuidores son Claude de Anthropic y GPT de OpenAI. El navegador de foxOS se llama Zorro. Las aplicaciones de foxOS son Zorro, Paint, Notas, Calculadora y Terminal.";
 
+              static volatile boolean memoria = true;
+              /* una respuesta que repite el mismo par de palabras 3 veces no se guarda: el modelo la copiaria */
+              static boolean repetitiva(String r) {
+                  String[] w = r.toLowerCase().trim().split("\\s+");
+                  Map<String, Integer> n = new HashMap<>();
+                  for (int i = 0; i + 1 < w.length; i++) if (n.merge(w[i] + " " + w[i + 1], 1, Integer::sum) >= 3) return true;
+                  return false;
+              }
               public Puente(int puerto, String llama, Registro reg) throws IOException {
                   servidor = new ServerSocket(puerto, 4, InetAddress.getByName("127.0.0.1"));
                   this.llama = llama; this.reg = reg;
@@ -88,7 +105,7 @@ jobs:
                       if (p.startsWith("q=")) q = URLDecoder.decode(p.substring(2), "UTF-8");
                   }
                   reg.anotar("foxOS pregunta: " + q);
-                  List<String> charla = charlas.containsKey(ses) ? charlas.get(ses) : new ArrayList<String>();
+                  List<String> charla = memoria && charlas.containsKey(ses) ? charlas.get(ses) : new ArrayList<String>();
                   StringBuilder m = new StringBuilder("{\"role\":\"system\",\"content\":" + json(SISTEMA) + "}");
                   for (int i = 0; i < charla.size(); i++) m.append(mensaje(i % 2 == 0 ? "user" : "assistant", charla.get(i)));
                   m.append(mensaje("user", q));
@@ -116,8 +133,10 @@ jobs:
                   } catch (IOException e) { reg.anotar("ERROR llama-server: " + e); if (todo.length() == 0) error(out, "502 Bad Gateway"); return; }
                   if (todo.length() == 0) { reg.anotar("ERROR: el modelo no devolvio texto"); error(out, "502 Bad Gateway"); return; }
                   reg.anotar("Modelo responde: " + todo);
-                  charla.add(q); charla.add(todo.toString());
-                  while (charla.size() > 8) charla.remove(0);
+                  String resp = todo.toString();
+                  boolean copia = charla.size() == 2 && charla.get(1).equals(resp);
+                  charla.clear();
+                  if (!repetitiva(resp) && !copia) { charla.add(q); charla.add(resp); }
                   if (charlas.size() > 50) charlas.clear();
                   charlas.put(ses, charla);
               }
@@ -276,6 +295,9 @@ jobs:
                   v.addView(boton("2. Encender", () -> startForegroundService(new Intent(this, MotorService.class))));
                   v.addView(boton("Apagar", () -> stopService(new Intent(this, MotorService.class))));
                   v.addView(boton("Medir velocidad (con el motor apagado)", this::medir));
+                  final Button mem = new Button(this); mem.setText("Memoria de charla: SI");
+                  mem.setOnClickListener(x -> { Puente.memoria = !Puente.memoria; mem.setText("Memoria de charla: " + (Puente.memoria ? "SI" : "NO")); });
+                  v.addView(mem);
                   texto = new TextView(this); texto.setTextSize(11); texto.setTextIsSelectable(true);
                   ScrollView s = new ScrollView(this); s.addView(texto); v.addView(s);
                   setContentView(v);
